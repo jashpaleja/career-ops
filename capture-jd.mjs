@@ -54,6 +54,7 @@ import path from 'node:path';
 import { getCareerOpsRoot } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { sectionKind } from './lib/pipeline-sections.mjs';
+import { applyInboxSkip } from './lib/inbox-skip.mjs';
 import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExtension, validateCaptureUrl } from './jd-capture.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { renameSyncWithRetry } from './lib/rename-retry.mjs';
@@ -486,12 +487,14 @@ async function capturePasted(input) {
     }
     if (rowName) {
       writeArchive();
-      return { appended: false, duplicate: true };
+      const restored = input.restoreSkipped === true
+        && uncheckRow(pipelinePath, pipelineText, `${JD_REF_PREFIX}${rowName}`);
+      return { appended: false, duplicate: true, restored };
     }
     const reference = `${JD_REF_PREFIX}${name}`;
     return appendPendingRowUnlocked(pipelinePath, pastedRow(reference, company, role), reference, writeArchive);
   });
-  if (outcome.appended) files.unshift(pipelinePath);
+  if (outcome.appended || outcome.restored) files.unshift(pipelinePath);
   // A row that cites an archive Evaluate saved earlier is committed with it, so
   // the committed row never points at an untracked file. commitCapture leaves
   // the archive out of the commit when it is already tracked and unchanged.
@@ -510,6 +513,7 @@ async function capturePasted(input) {
     pipeline: pipelinePath,
     appended: outcome.appended,
     duplicate: outcome.duplicate,
+    ...(outcome.restored ? { restored: true } : {}),
     committed: false,
     pushed: false,
   };
@@ -600,10 +604,15 @@ function samePosting(a, b) {
 
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
+  return postingRows(text, url).length > 0;
+}
+
+/** The checklist lines (Pending or Processed) that name this posting. */
+function postingRows(text, url) {
   return text
     .split(/\r?\n/)
     .filter((line) => /^\s*-\s*\[[ xX!]\]/.test(line))
-    .some((line) => {
+    .filter((line) => {
       const cells = line.replace(/^\s*-\s*\[[ xX!]\]\s*/, '').split('|');
       // Completed evaluations prefix the URL with a report number; expired
       // rows wrap the URL and labels in strikethrough (modes/pipeline.md).
@@ -611,6 +620,27 @@ export function urlAlreadyPresent(text, url) {
       const cell = (cells[index] || '').trim().replace(/^~~/, '').replace(/~~$/, '');
       return samePosting(cell, url);
     });
+}
+
+/** Undo a Skip on one exact row target. Caller must hold the pipeline lock. */
+function uncheckRow(pipelinePath, text, target) {
+  const undone = applyInboxSkip(text, target, false);
+  if (!undone.ok || undone.changed === 0) return false;
+  atomicWrite(pipelinePath, undone.text);
+  return true;
+}
+
+/**
+ * Put a skipped posting back in the inbox: its Pending row goes from `[x]` to
+ * `[ ]`, everything else on it unchanged. Only when every row of the posting is
+ * a plain `- [x] {url}`: an open row needs nothing, and a numbered, failed or
+ * struck-through one was evaluated or expired, not skipped. Returns the URL as
+ * the row spells it, or null. Caller must hold the pipeline lock.
+ */
+function restoreSkippedRow(pipelinePath, text, url) {
+  const cells = postingRows(text, url).map((line) => /^\s*-\s*\[[xX]\]\s*(https?:[^|]*)/i.exec(line)?.[1].trim());
+  if (cells.includes(undefined)) return null;
+  return cells.find((cell) => uncheckRow(pipelinePath, text, cell)) ?? null;
 }
 
 /**
@@ -689,6 +719,8 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
  *                                           and cited as `local:jds/{file}` (see capturePasted).
  * @param {boolean} [input.pipeline=true]    With source 'pasted', false archives the JD
  *                                           under jds/ without adding an inbox row.
+ * @param {boolean} [input.restoreSkipped=false]  A posting whose Pending row was skipped (`[x]`)
+ *                                           goes back to `[ ]`; the result says `restored: true`.
  * @returns {Promise<object>}
  */
 export async function captureJd(input = {}) {
@@ -725,19 +757,27 @@ export async function captureJd(input = {}) {
   let capturePath = null;
 
   const row = `- [ ] ${url} | ${company} | ${role}${text.trim() ? '' : ' | note: url only'}`;
-  const appended = await withPipelineLock(pipelinePath, () =>
-    appendPendingRowUnlocked(pipelinePath, row, url, () => {
-      if (!text.trim()) return;
-      mkdirSync(jdsDir, { recursive: true });
-      capturePath = path.join(jdsDir, name);
-      atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
-      files.push(capturePath);
-    }));
-  if (appended.appended) files.unshift(pipelinePath);
+  const writeCapture = () => {
+    if (!text.trim()) return;
+    mkdirSync(jdsDir, { recursive: true });
+    capturePath = path.join(jdsDir, name);
+    atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
+    files.push(capturePath);
+  };
+  let restoredUrl = null;
+  const appended = await withPipelineLock(pipelinePath, () => {
+    const outcome = appendPendingRowUnlocked(pipelinePath, row, url, writeCapture);
+    if (outcome.duplicate && input.restoreSkipped === true) {
+      restoredUrl = restoreSkippedRow(pipelinePath, readFileSync(pipelinePath, 'utf-8'), url);
+      if (restoredUrl && !findCaptureForUrl(jdsDir, url)) writeCapture();
+    }
+    return outcome;
+  });
+  if (appended.appended || restoredUrl) files.unshift(pipelinePath);
 
   const result = {
     ok: true,
-    url,
+    url: restoredUrl ?? url,
     company,
     role,
     date,
@@ -746,11 +786,12 @@ export async function captureJd(input = {}) {
     pipeline: pipelinePath,
     appended: appended.appended,
     duplicate: appended.duplicate,
+    ...(restoredUrl ? { restored: true } : {}),
     committed: false,
     pushed: false,
   };
 
-  if (input.commit && appended.appended && files.length > 0) {
+  if (input.commit && files.length > 0) {
     const message = `chore(capture): ${company || 'unknown'} — ${role || 'posting'}`;
     const git = commitCapture({ dataRoot, files, message, push: input.push === true });
     Object.assign(result, { committed: git.committed, pushed: git.pushed, sha: git.sha, gitReason: git.reason });

@@ -22,6 +22,7 @@ import { createInboxSkipActions, queueInboxSkip, reportSkipRejections, restoreSk
 import { useEvaluationOptions } from "@/components/evaluation-options";
 import { CONFIG_KEY, subscribeConfig } from "@/lib/config-events.mjs";
 import { DEFAULT_INBOX_SORT, INBOX_SORT_STORAGE_KEY, readInboxSort, writeInboxSort } from "@/lib/inbox-sort-pref.mjs";
+import { DEFAULT_INBOX_MAX_AGE, MAX_INBOX_DAYS, isTooOld, parseMaxAgeDays, readInboxKeep, readInboxMaxAge, removeInOrder, writeInboxMaxAge } from "@/lib/inbox-max-age.mjs";
 import { useT } from "@/components/i18n-provider";
 
 const SHORTLIST_KEY = "career-ops:shortlist";
@@ -77,6 +78,15 @@ export function InboxTriage({
     else setDefaultSaveFailed(true);
   };
 
+  // Remove postings older than N days. Off until this browser's saved setting loads.
+  const [maxAge, setMaxAge] = useState(DEFAULT_INBOX_MAX_AGE);
+  const [kept, setKept] = useState<string[]>([]);
+  const changeMaxAge = (next: { on: boolean; days: number }) => {
+    setWriteError("");
+    setMaxAge(next);
+    writeInboxMaxAge(browserStorage(), next);
+  };
+
   // persisted triage state + ephemeral selection/undo
   const [shortlist, setShortlist] = useState<ShortItem[]>([]);
   const [hidden, setHidden] = useState<string[]>([]);
@@ -92,6 +102,8 @@ export function InboxTriage({
     const saved = readInboxSort(browserStorage());
     setSortMode(saved);
     setDefaultSort(saved);
+    setKept(readInboxKeep(browserStorage()));
+    setMaxAge(readInboxMaxAge(browserStorage()));
     try {
       const s = localStorage.getItem(SHORTLIST_KEY);
       if (s) setShortlist(JSON.parse(s));
@@ -157,7 +169,7 @@ export function InboxTriage({
 
   // Dedupe by URL — pipeline.md can list the same posting twice; it's one job, so it
   // triages once (and Save/Skip/score, all keyed by URL, act on it coherently).
-  const enriched = useMemo(() => {
+  const everyRow = useMemo(() => {
     const seen = new Set<string>();
     const out: { job: InboxJob; source: AtsSource | null; seniority: Seniority | null; age: number | null; eligibility: "ok" | "warn" | null }[] = [];
     for (const job of inbox) {
@@ -173,6 +185,38 @@ export function InboxTriage({
     }
     return out;
   }, [inbox, now, authorizedRegions]);
+
+  // Too-old rows leave the list at once; the effect below then checks them off
+  // in pipeline.md, the same write as Skip.
+  const tooOld = useMemo(
+    () => new Set(everyRow.filter((e) => isTooOld(e.age, maxAge) && !kept.includes(e.job.url)).map((e) => e.job.url)),
+    [everyRow, maxAge, kept],
+  );
+  const enriched = useMemo(() => everyRow.filter((e) => !tooOld.has(e.job.url)), [everyRow, tooOld]);
+  useEffect(() => {
+    const urls = [...tooOld];
+    if (urls.length === 0) return;
+    let cancelled = false;
+    setSelected((current) => new Set([...current].filter((url) => !urls.includes(url))));
+    void removeInOrder(urls, (url) => queueInboxSkip(skipChain.current, url, true), () => cancelled).then(({ removed, failed }) => {
+      if (failed && !cancelled) setWriteError(t("Could not remove every old position. Turn the switch off and on to try again."));
+      if (removed.length === 0) return;
+      setUndo({
+        label: t.n(removed.length, "Removed {n} old position", "Removed {n} old positions"),
+        fn: async () => {
+          // Switch off first, or the restored rows would be removed again.
+          changeMaxAge({ ...maxAge, on: false });
+          try {
+            for (const url of removed) await queueInboxSkip(skipChain.current, url, false);
+          } finally {
+            router.refresh();
+          }
+        },
+      });
+      router.refresh();
+    });
+    return () => { cancelled = true; };
+  }, [tooOld]);
 
   // EVALUADA lookup: the latest evaluate worker per posting URL (running → badge).
   const scoreByUrl = useMemo(() => {
@@ -443,6 +487,38 @@ export function InboxTriage({
   return (
     <div className={cn("mx-auto mt-4 max-w-3xl", shortlist.length > 0 && "pb-28 sm:pb-24")}>
       {writeError && <p role="alert" className="mb-3 text-sm text-red-700 dark:text-red-400">{writeError}</p>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-border bg-surface/40 px-3 py-2 text-sm">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={maxAge.on}
+          aria-labelledby="inbox-max-age-label"
+          onClick={() => changeMaxAge({ ...maxAge, on: !maxAge.on })}
+          className="inline-flex items-center max-sm:min-h-[44px]"
+        >
+          <span aria-hidden="true" className={cn("inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors", maxAge.on ? "bg-brand" : "bg-border")}>
+            <span className={cn("size-4 rounded-full bg-white shadow transition-transform", maxAge.on && "translate-x-4")} />
+          </span>
+        </button>
+        <span id="inbox-max-age-label">{t("Remove positions posted more than this many days ago")}</span>
+        {/* Saved on blur or Enter, not per keystroke: typing 14 must not remove at 1. */}
+        <input
+          key={maxAge.days}
+          type="number"
+          min={1}
+          max={MAX_INBOX_DAYS}
+          step={1}
+          defaultValue={maxAge.days}
+          aria-label={t("Days")}
+          onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+          onBlur={(event) => {
+            const days = parseMaxAgeDays(event.currentTarget.value);
+            if (days === null) event.currentTarget.value = String(maxAge.days);
+            else if (days !== maxAge.days) changeMaxAge({ ...maxAge, days });
+          }}
+          className="w-16 rounded-md border border-border bg-surface px-2 py-1 text-sm tabular-nums max-sm:min-h-[44px]"
+        />
+      </div>
       {/* Keep recovery mounted when the last Skip refreshes to an empty inbox. */}
       <div hidden={inbox.length === 0}>
       {/* batch header: fresh/filtered slice by default; "See all" lifts the cap */}

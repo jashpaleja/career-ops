@@ -93,7 +93,7 @@ function parsePastedRequest(body) {
  * @param {string} stdout
  * @param {string} stderr
  * @param {{ code: number | null, signal: string | null }} exit
- * @returns {{ ok: true, appended: boolean, duplicate: boolean, hasText: boolean, company?: string, role?: string, reference?: string, archived?: boolean } | { ok: false, error: string, invalid?: boolean }}
+ * @returns {{ ok: true, appended: boolean, duplicate: boolean, restored?: boolean, url?: string, hasText: boolean, company?: string, role?: string, reference?: string, archived?: boolean } | { ok: false, error: string, invalid?: boolean }}
  */
 export function captureWriterResult(stdout, stderr, exit) {
   const last = String(stdout ?? "").trim().split("\n").pop()?.trim() ?? "";
@@ -106,6 +106,9 @@ export function captureWriterResult(stdout, stderr, exit) {
           appended: parsed.appended === true,
           duplicate: parsed.duplicate === true,
           hasText: parsed.hasText === true,
+          ...(parsed.restored === true ? { restored: true } : {}),
+          // The URL as the inbox row spells it, for the age switch's keep list.
+          ...(typeof parsed.url === "string" ? { url: parsed.url } : {}),
           ...(typeof parsed.company === "string" ? { company: parsed.company } : {}),
           ...(typeof parsed.role === "string" ? { role: parsed.role } : {}),
           // A pasted capture's reference, only in the one form the run route

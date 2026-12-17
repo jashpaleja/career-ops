@@ -98,10 +98,10 @@ test("malformed bodies are a 400", async () => {
 });
 
 test("commit, push and dataRoot in the body never reach captureJd()", () => {
-  const parsed = parseCaptureRequest({ url: "https://example.com/j", commit: true, push: true, dataRoot: "/etc", evaluate: true });
+  const parsed = parseCaptureRequest({ url: "https://example.com/j", commit: true, push: true, dataRoot: "/etc", evaluate: true, restoreSkipped: true });
   assert.deepEqual(parsed, { input: { url: "https://example.com/j" } });
   const src = readFileSync(join(WEB, "src", "lib", "core", "capture.ts"), "utf8");
-  assert.match(src, /captureJd\(\{ url, text, company, role \}\)/, "the child forwards exactly these four fields");
+  assert.match(src, /captureJd\(\{ url, text, company, role, restoreSkipped \}\)/, "the child forwards exactly these four fields and the server-decided restore");
   assert.doesNotMatch(src, /\b(commit|push|evaluate|dataRoot)\s*:/, "no git or evaluation flag is ever set");
 });
 

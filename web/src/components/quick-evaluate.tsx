@@ -8,6 +8,7 @@ import { EvaluationOptions, useEvaluationOptions } from "@/components/evaluation
 import { FULL_EVALUATION } from "@/lib/evaluation-options.mjs";
 import { PasteJobForm } from "@/components/paste-job-form";
 import { ADD_JOB_TABS, tabForKey } from "@/lib/paste-job.mjs";
+import { keepInInbox } from "@/lib/inbox-max-age.mjs";
 import { useT } from "@/components/i18n-provider";
 import type { T } from "@/lib/i18n";
 
@@ -78,7 +79,7 @@ export function QuickEvaluate() {
         body: JSON.stringify({ url: u, text: jdText }),
       });
       const data = (await res.json().catch(() => null)) as
-        | { ok: true; appended: boolean; duplicate: boolean; hasText: boolean }
+        | { ok: true; appended: boolean; duplicate: boolean; restored?: boolean; url?: string; hasText: boolean }
         | { ok: false; error?: string }
         | null;
       if (!data || !data.ok) {
@@ -87,7 +88,11 @@ export function QuickEvaluate() {
       }
       setUrl("");
       setJdText("");
-      if (data.duplicate) say(t("Already in your pipeline — nothing changed."), true);
+      if (data.url && (data.appended || data.restored)) {
+        try { keepInInbox(window.localStorage, data.url); } catch { /* storage blocked */ }
+      }
+      if (data.restored) say(t("You skipped this one before. It is back in your inbox."), true);
+      else if (data.duplicate) say(t("Already in your pipeline — nothing changed."), true);
       else say(data.hasText ? t("Added to pipeline — not evaluated, job description saved.") : t("Added to pipeline — not evaluated."), true);
     } catch {
       say(t("Could not reach career-ops to add it to the pipeline."), false, "error");
