@@ -105,6 +105,11 @@ export function ConfigForm({ savedEmail, linkedinPremium }: { savedEmail: string
   }, [clis, cliId]);
 
   async function save(): Promise<boolean> {
+    // First, so an email that cannot be saved does not lose these.
+    // The API key is deliberately NOT persisted: nothing reads it yet (the
+    // key/manual panel is unwired) and a secret must never sit in clear-text
+    // localStorage. Keys belong in the user's own CLI/provider config.
+    writeConfig(localStorage, window, { mode, cliId, provider, logos });
     const address = email.trim();
     let error = address && !EMAIL.test(address) ? t("Not saved: enter a full email address, like you@gmail.com.") : "";
     if (!error) {
@@ -124,10 +129,6 @@ export function ConfigForm({ savedEmail, linkedinPremium }: { savedEmail: string
       emailInput.current?.focus(); // "Save config" is far below the field
       return false;
     }
-    // The API key is deliberately NOT persisted: nothing reads it yet (the
-    // key/manual panel is unwired) and a secret must never sit in clear-text
-    // localStorage. Keys belong in the user's own CLI/provider config.
-    writeConfig(localStorage, window, { mode, cliId, provider, logos });
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
     return true;
