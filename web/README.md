@@ -23,6 +23,10 @@ npm start
 Open http://localhost:3000. The app reads the career-ops checkout it lives in
 (the parent directory) — your existing CV, pipeline and reports appear as-is.
 
+After running `npm ci` once, you can instead double-click `web/start-web.cmd` (Windows)
+or `web/start-web.command` (macOS). It builds and starts the app, then opens it in
+your browser. If something is already using port 3000, it closes that first.
+
 `npm start` serves the production build, which is the one to use day to day.
 Run `npm run build` again after updating career-ops so the app picks up the new
 code. `npm run dev` is for working on the web UI itself (see
@@ -36,6 +40,13 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
 
 - **Pipeline** — your tracker as a sortable, filterable table; status changes
   write back through the core's own scripts.
+- **Network**: on a job's page, **Network** uses your AI CLI to search the web for
+  likely hiring managers and recruiters. Click a person to draft an email or a
+  LinkedIn connection note. It never sends anything for you.
+- **Contacts**: everyone found so far in one table you can filter, sort and
+  download as an Excel file. Email addresses marked as possible are guesses.
+- **Inbox cleanup**: an optional switch removes positions older than the number of
+  days you choose. It is off by default.
 - **Explore** — the free reverse-ATS scan with an honest partial-dataset
   indicator, plus AI-assisted discovery (bring your own CLI/keys, including Grok Build CLI).
 - **Scheduled scans** — save local zero-token or full-dataset scans and run due
@@ -58,6 +69,8 @@ The server binds IPv4 loopback, so reach it as `localhost` or `127.0.0.1`;
   CV editing with preview, settings. In **CV**, use **Upload PDF / TeX** to
   import a replacement, review the converted Markdown, then select **Update cv.md**.
   Conversion uses your configured AI CLI; saving backs up the previous CV.
+  **Config** also holds the Gmail account to write from, your LinkedIn Premium
+  setting and the prompts used for messages.
 
 ### Full or focused evaluation
 

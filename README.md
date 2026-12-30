@@ -473,7 +473,7 @@ npm run build:dashboard   # optional: build the standalone binary
 
 Features: 10 filter tabs, 8 sort modes, grouped/flat view, lazy-loaded previews, inline status changes.
 
-There is also an **experimental web UI** (alpha and opt-in: nothing runs unless you start it): see [`web/README.md`](web/README.md).
+There is also an **experimental web UI** (alpha and opt-in: nothing runs unless you start it): see [`web/README.md`](web/README.md). It can also find hiring managers and recruiters for a job and draft an email or LinkedIn note to them. You send it yourself.
 
 ## Project Structure
 
