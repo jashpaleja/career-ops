@@ -41,6 +41,7 @@ export function trackerDetailHref(n, params, search) {
 export const PIPELINE_TABS = /** @type {const} */ ([
   "INBOX",
   "ALL",
+  "NETWORK",
   "EVALUATED",
   "SPECULATIVE",
   "APPLIED",
@@ -58,9 +59,10 @@ export const PIPELINE_TABS = /** @type {const} */ ([
   "ARCHIVED",
 ]);
 
+// NETWORK lists companies to reach out to; it holds no tracker rows.
 // ARCHIVED is a view flag (data/pipeline-archive.json), not a status, so it is
 // no stage either. ALL leaves archived rows out; ARCHIVED shows only them.
-const RESIDUAL_TABS = new Set(["INBOX", "ALL", "OTHER", "ARCHIVED"]);
+const RESIDUAL_TABS = new Set(["INBOX", "ALL", "NETWORK", "OTHER", "ARCHIVED"]);
 
 const STAGE_TABS = new Set(PIPELINE_TABS.filter((tab) => !RESIDUAL_TABS.has(tab)));
 

@@ -11,6 +11,9 @@ import { CANONICAL_STATES, scoreNum, scoreTone } from "@/lib/format";
 import { StatusSelect } from "@/components/status-select";
 import { applicationKey, applySavedStatus, saveStatuses } from "@/lib/pipeline-status.mjs";
 import { InboxTriage } from "@/components/inbox/inbox-triage";
+import { savedJobRow, useSavedJobs } from "@/components/pipeline/saved-jobs";
+import { NetworkPanel } from "@/components/pipeline/network-panel";
+import type { NetworkJob } from "@/lib/network-store";
 import { PipelineAddUrl } from "@/components/pipeline-add-url";
 import { cn } from "@/lib/cn";
 import { companyPresentation, companySearchText } from "@/lib/company-presentation.mjs";
@@ -118,6 +121,7 @@ export function PipelineView({
   commute = null,
   commuteError = null,
   triage,
+  networkJobs = [],
   archivedKeys = [],
   archiveError = null,
 }: {
@@ -139,6 +143,8 @@ export function PipelineView({
   commuteError?: string | null;
   /** The candidate's own triage config (config/profile.yml) for the inbox's warnings. */
   triage?: TriageProfile;
+  /** Jobs sent to the Network stage (data/network.json), with the recruiters found. */
+  networkJobs?: NetworkJob[];
   /** applicationKey() of rows archived in data/pipeline-archive.json. */
   archivedKeys?: string[];
   /** Why data/pipeline-archive.json could not be read; archive actions are refused until it is fixed. */
@@ -193,6 +199,10 @@ export function PipelineView({
   // the table identically (no useState mirror → no desync).
   const tab: Tab = pipelineTab(params.get("tab"));
   const visibleTab = isPending && pendingTab ? pendingTab : tab;
+  // INBOX and NETWORK are not tracker lists: no filters, table or bulk bar.
+  const trackerTab = visibleTab !== "INBOX" && visibleTab !== "NETWORK";
+  const savedJobs = useSavedJobs();
+  const savedRows = useMemo(() => savedJobs.map(savedJobRow), [savedJobs]);
   const pMin = parseFloat(params.get("min") ?? "");
   const minFilter: number | null = Number.isFinite(pMin) ? pMin : null;
   const resolvedSort = resolveSort(params.get("sort"), params.get("dir"), SORT_KEYS, visibleTab);
@@ -489,11 +499,16 @@ export function PipelineView({
   );
 
   const onTab = useMemo(() => {
-    if (tab === "INBOX") return [];
-    if (tab === "ALL") return activeRows(visibleApplications, archivedSet);
+    if (tab === "INBOX" || tab === "NETWORK") return [];
+    // Saved inbox jobs join the ALL table as "Saved" rows (table view only: the
+    // board views edit status in place, which a saved job does not have).
+    if (tab === "ALL") {
+      const active = activeRows(visibleApplications, archivedSet);
+      return displayMode === "table" ? [...active, ...savedRows] : active;
+    }
     if (tab === "ARCHIVED") return archivedRows(visibleApplications, archivedSet);
     return visibleApplications.filter((r) => rowOnPipelineTab(r.status, tab));
-  }, [visibleApplications, tab, archivedSet]);
+  }, [visibleApplications, tab, archivedSet, savedRows, displayMode]);
   const tabRows = useMemo(() => listedRows(onTab, hiddenRows, tab, showHidden), [onTab, hiddenRows, tab, showHidden]);
   const hiddenOnTab = tabHidesRows(tab) ? onTab.length - listedRows(onTab, hiddenRows, tab, false).length : 0;
 
@@ -633,7 +648,7 @@ export function PipelineView({
     };
   }, [filterKey, filtered.length, rowPx, heldSaves, bulkError, hasSelection, displayMode]);
 
-  const selectedRows = filtered.filter((r) => selected.has(applicationKey(r)));
+  const selectedRows = filtered.filter((r) => !r.savedHref && selected.has(applicationKey(r)));
   const allSelected = filteredKeys.length > 0 && filteredKeys.every((k) => selected.has(k));
 
   // Same function every render, so a checkbox tick repaints one row.
@@ -816,7 +831,9 @@ export function PipelineView({
     }
   }
 
-  function requestStatus(rows: Application[], status: string, confirmed = false) {
+  function requestStatus(allRows: Application[], status: string, confirmed = false) {
+    const rows = allRows.filter((r) => !r.savedHref); // a saved inbox job has no tracker row to write
+    if (rows.length === 0) return;
     const gate = appliedWriteAllowed({ status, confirmed });
     const running = runningSave.current;
     // Applied asks first, and its Yes button waits for the running save. For a
@@ -966,7 +983,7 @@ export function PipelineView({
           </p>
         </div>
         {/* the tracker has its own search; the inbox brings its own facet filters */}
-        {visibleTab !== "INBOX" && (
+        {trackerTab && (
           <div className="flex items-center gap-2">
             <div className="relative w-64 max-w-[40vw]">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint" />
@@ -1049,7 +1066,7 @@ export function PipelineView({
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        {visibleTab !== "INBOX" && <label className="inline-flex items-center gap-2 text-xs text-muted">
+        {trackerTab && <label className="inline-flex items-center gap-2 text-xs text-muted">
           {t("Score")}
           <select
             aria-label={t("Minimum score")}
@@ -1066,7 +1083,7 @@ export function PipelineView({
             ))}
           </select>
         </label>}
-        {visibleTab !== "INBOX" && commuteOn && (
+        {trackerTab && commuteOn && (
           <fieldset className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
             <legend className="sr-only">{t("Commute filter")}</legend>
             <label className="inline-flex items-center gap-2">
@@ -1106,7 +1123,7 @@ export function PipelineView({
             </label>
           </fieldset>
         )}
-        {visibleTab !== "INBOX" && (
+        {trackerTab && (
           <label
             className={cn("inline-flex items-center gap-2 text-xs text-muted", displayMode === "timeline" && "opacity-60")}
             title={displayMode === "timeline" ? t("Timeline shows newest applications first") : undefined}
@@ -1177,8 +1194,10 @@ export function PipelineView({
           const count =
             tabKey === "INBOX"
               ? inboxCount
+              : tabKey === "NETWORK"
+                ? networkJobs.length
               : tabKey === "ALL"
-                ? listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).length
+                ? listedRows(activeRows(visibleApplications, archivedSet), hiddenRows, "ALL", showHidden).length + savedRows.length
                 : tabKey === "ARCHIVED"
                   ? archivedCount
                   : showHidden || !tabHidesRows(tabKey)
@@ -1260,11 +1279,11 @@ export function PipelineView({
 
       <p role="status" className="sr-only">{announcement}</p>
 
-      {visibleTab !== "INBOX" && commuteError && (
+      {trackerTab && commuteError && (
         <p role="alert" className="mt-3 text-xs text-red-500">{commuteError}</p>
       )}
 
-      {visibleTab !== "INBOX" && (minFilter != null || maxCommute != null) && (
+      {trackerTab && (minFilter != null || maxCommute != null) && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-xs text-faint">{t("Filtered:")}</span>
           {minFilter != null && (
@@ -1294,13 +1313,13 @@ export function PipelineView({
         </div>
       )}
 
-      {visibleTab !== "INBOX" && (
+      {trackerTab && (
         <p role="status" className={cn("text-xs tabular-nums text-muted", empty ? "sr-only" : filterStatus && "mt-3")}>
           {filterStatus}
         </p>
       )}
 
-      {visibleTab !== "INBOX" && selectedRows.length > 0 && (
+      {trackerTab && selectedRows.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface/60 px-3 py-2 text-sm">
           <span className="tabular-nums">{t("{count} selected", { count: selectedRows.length })}</span>
           <select
@@ -1353,7 +1372,7 @@ export function PipelineView({
         </div>
       )}
 
-      {visibleTab !== "INBOX" && appliedAsk && appliedAsk.length > 0 && (
+      {trackerTab && appliedAsk && appliedAsk.length > 0 && (
         <div role="alert" className="mt-3 rounded-md border border-border bg-surface px-3 py-2">
           <p className="text-xs text-foreground">{appliedWriteAllowed({ status: "Applied", confirmed: false }).prompt}</p>
           <div className="mt-2 flex items-center gap-2">
@@ -1373,16 +1392,16 @@ export function PipelineView({
         </div>
       )}
 
-      {visibleTab !== "INBOX" && archiveError && (
+      {trackerTab && archiveError && (
         <p role="alert" className="mt-2 text-xs text-red-500">
           {t("The archive file could not be read, so archived rows show on the ALL tab. Fix data/pipeline-archive.json to restore it: {reason}", { reason: archiveError })}
         </p>
       )}
-      {visibleTab !== "INBOX" && bulkError && (
+      {trackerTab && bulkError && (
         <p role="alert" className="mt-2 text-xs text-red-500">{bulkError}</p>
       )}
 
-      {visibleTab !== "INBOX" && offscreenFailures.length > 0 && (
+      {trackerTab && offscreenFailures.length > 0 && (
         <div className="mt-3 space-y-1">
           {offscreenFailures.map((failure) => (
             <p key={failure.key} role="alert" className="text-xs text-red-500">
@@ -1394,7 +1413,7 @@ export function PipelineView({
 
       <PipelineAddUrl />
 
-      {visibleTab !== "INBOX" && displayMode === "table" && (
+      {trackerTab && displayMode === "table" && (
         <p className="mt-2 text-xs text-faint">{t("j and k move. 1 Evaluated, 2 Applied, 3 Responded, 4 Interview, 5 Offer, 6 Rejected, 7 Discarded, 8 SKIP. Shift-click selects the rows in between.")}</p>
       )}
 
@@ -1420,6 +1439,8 @@ export function PipelineView({
             </>
           )}
         </>
+      ) : visibleTab === "NETWORK" ? (
+        <NetworkPanel jobs={networkJobs} />
       ) : isPending || filtered.length > 0 ? (
         displayMode === "kanban" ? (
           <PipelineKanbanView
@@ -1615,10 +1636,13 @@ const TrackerRow = memo(function TrackerRow({
   const t = useT();
   const company = companyPresentation(r);
   const key = applicationKey(r);
+  const saved = r.savedHref;
   const detailHref = `/pipeline/${encodeURIComponent(r.n)}${detailQuery ? `?${detailQuery}` : ""}`;
+  const href = saved ?? detailHref;
   const posting = postingHref(r.url);
-  const open = (event: MouseEvent<HTMLAnchorElement>) => onOpen(event, r.n);
-  const arm = (event: PointerEvent<HTMLAnchorElement>) => onArm(event, r.n);
+  // A saved row's link is final; onOpen/onArm would rewrite it to /pipeline/{n}.
+  const open = (event: MouseEvent<HTMLAnchorElement>) => { if (!saved) onOpen(event, r.n); };
+  const arm = (event: PointerEvent<HTMLAnchorElement>) => { if (!saved) onArm(event, r.n); };
   return (
     <tr data-application-key={key} aria-rowindex={rowIndex + 2} data-tracker-cursor={isCursor ? "true" : undefined} className={cn("group transition-colors hover:bg-surface/40", isCursor && "bg-brand-soft/60")}>
       <td className="w-8 px-3 py-3">
@@ -1626,6 +1650,7 @@ const TrackerRow = memo(function TrackerRow({
           type="checkbox"
           aria-label={t("Select {company}, {role} (#{n})", { company: company.label, role: r.role, n: r.n })}
           checked={selected}
+          disabled={!!saved}
           onChange={(event) => {
             const native = event.nativeEvent;
             onToggle(key, "shiftKey" in native && native.shiftKey === true);
@@ -1633,19 +1658,21 @@ const TrackerRow = memo(function TrackerRow({
         />
       </td>
       <td className="whitespace-nowrap px-4 py-3 font-medium tabular-nums">
-        <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
-          #{r.n}
-        </Link>
+        {!saved && (
+          <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="transition-colors group-hover:text-brand-text">
+            #{r.n}
+          </Link>
+        )}
       </td>
       <td className="px-4 py-3 font-medium">
-        <Link href={detailHref} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
+        <Link href={href} onPointerDown={arm} onClick={open} className="flex items-center gap-2.5 min-w-0 transition-colors group-hover:text-brand-text min-[1440px]:w-full">
           <CompanyLogo name={company.logoName} size={20} />
           <span className="block max-w-64 truncate min-[1440px]:min-w-0 min-[1440px]:flex-1 min-[1440px]:max-w-none" title={company.label}>{company.label}</span>
         </Link>
       </td>
       <td className="min-w-0 px-4 py-3 text-muted min-[1440px]:overflow-hidden">
         <div className="flex min-w-0 items-center gap-2">
-          <Link href={detailHref} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
+          <Link href={href} tabIndex={-1} onPointerDown={arm} onClick={open} className="block max-w-72 truncate min-[1440px]:min-w-[8rem] min-[1440px]:flex-1 min-[1440px]:max-w-none" title={r.role}>{r.role}</Link>
           {r.closesAt ? (
             <span className="whitespace-nowrap text-faint tabular-nums">{t("Closes {date}", { date: r.closesAt })}</span>
           ) : null}
@@ -1674,6 +1701,9 @@ const TrackerRow = memo(function TrackerRow({
         )}
       </td>
       <td className="whitespace-nowrap px-4 py-3 text-muted">
+        {saved ? (
+          <span className="text-xs">{t("Saved")}</span>
+        ) : (
         <div className="flex items-center gap-1.5">
           <StatusSelect
             n={r.n}
@@ -1695,6 +1725,7 @@ const TrackerRow = memo(function TrackerRow({
             {archived ? <ArchiveRestore aria-hidden="true" className="size-3.5" /> : <Archive aria-hidden="true" className="size-3.5" />}
           </button>
         </div>
+        )}
       </td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.date}</td>
       <td className="hidden whitespace-nowrap px-4 py-3 text-faint tabular-nums lg:table-cell">{r.appliedDate || "—"}</td>

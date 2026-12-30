@@ -490,6 +490,9 @@ export type Application = {
   postedAt?: string;
   /** Newest relisting day from scan history, see lib/posting-facts.mjs. Absent when never relisted. */
   repostedAt?: string;
+  /** Detail URL of a job saved from the inbox (browser shortlist). Set only on
+   *  those client-side rows, which have no tracker line and must never be written. */
+  savedHref?: string;
 };
 
 /**

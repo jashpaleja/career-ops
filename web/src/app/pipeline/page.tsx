@@ -13,6 +13,7 @@ import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
 import { localDay } from "@/lib/home/awaiting.mjs";
 import { COMMUTE_FILE, commuteByRow, type CommuteCell } from "@/lib/pipeline-commute.mjs";
 import { loadInboxEligibilityMatcher } from "@/lib/core/inbox-eligibility.mjs";
+import { readNetwork } from "@/lib/network-store";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -101,6 +102,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         commute={commute}
         commuteError={commuteError}
         triage={triage}
+        networkJobs={readNetwork(careerOpsRoot())}
         archivedKeys={archivedKeys}
         archiveError={archiveError}
       />

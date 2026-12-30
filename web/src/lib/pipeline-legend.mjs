@@ -10,6 +10,7 @@ import { scoreLegend } from "./score-claims.mjs";
 export const TAB_MEANING = Object.freeze({
   INBOX: "Roles the scans found that have no score yet. Score them, save them, or skip them.",
   ALL: "Every active role in the tracker. Skipped and discarded roles are left out, and so is an evaluated or speculative role whose posting has closed. The Show button adds those back.",
+  NETWORK: "Jobs you sent here with the Network button, with the likely hiring manager, recruiters and others to contact at each company.",
   EVALUATED: "Scored, with a report. Waiting for your decision: apply or discard.",
   SPECULATIVE: "A pitch you sent for a role that has no posting.",
   APPLIED: "You sent the application.",
@@ -34,14 +35,14 @@ export function tabMeaning(tab) {
 
 /**
  * Stage tabs with no rows, which the tab strip folds away until asked for.
- * INBOX, ALL and ARCHIVED always show. The active tab always shows.
+ * INBOX, ALL, NETWORK and ARCHIVED always show. The active tab always shows.
  *
  * @param {Record<string, number>} counts  rows per tab
  * @param {string} active
  * @returns {string[]}
  */
 export function emptyStageTabs(counts, active) {
-  return PIPELINE_TABS.filter((tab) => tab !== "INBOX" && tab !== "ALL" && tab !== "OTHER" && tab !== "ARCHIVED" && tab !== active && !(counts[tab] > 0));
+  return PIPELINE_TABS.filter((tab) => tab !== "INBOX" && tab !== "ALL" && tab !== "NETWORK" && tab !== "OTHER" && tab !== "ARCHIVED" && tab !== active && !(counts[tab] > 0));
 }
 
 /** The score scale as one sentence. */

@@ -36,6 +36,13 @@ import { readJsonObject } from "@/lib/json-body";
 import { writeEvaluationInstructions } from "@/lib/evaluation-instructions-file.mjs";
 import { spillOversizedPrompt } from "@/lib/oversized-prompt.mjs";
 import { parseEvaluationOptions, selectedEvaluationInstructions } from "@/lib/evaluation-options.mjs";
+import { parseNetworkResult } from "@/lib/network-recruiters.mjs";
+import { readNetwork, recordRecruiters } from "@/lib/network-store";
+import { contactsForJob } from "@/lib/contacts.mjs";
+import { parseOutreachResult, samePerson } from "@/lib/outreach.mjs";
+import { saveOutreach } from "@/lib/outreach-store";
+import { readOutreachSettings } from "@/lib/outreach-settings";
+import { postingHref } from "@/lib/posting-url.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -44,6 +51,15 @@ export const maxDuration = 800; // a real oferta evaluation / pdf-mode CV tailor
 // `input` may be a pasted job description (up to MAX_JD_CHARS characters, four
 // UTF-8 bytes at most each) with a cover brief beside it: more than the 1 MiB default.
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+/** The project's hiring-managers skill, which the Network button runs. "" when it is not there. */
+function readNetworkSkill(codeRoot: string): string {
+  try {
+    return fs.readFileSync(path.join(/* turbopackIgnore: true */ codeRoot, ".claude", "skills", "hiring-managers", "SKILL.md"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
 
 export async function POST(req: Request) {
   const body = await readJsonObject<{ kind?: string; input?: string; cliId?: string; brief?: unknown; evaluationSections?: unknown; ats?: unknown }>(req, { maxBytes: MAX_BODY_BYTES });
@@ -144,6 +160,41 @@ export async function POST(req: Request) {
   // a company name can arrive from a public ATS listing rather than the user's own
   // typing. Refuse rather than sanitize: a silently rewritten name would repair the
   // wrong portal.
+  // network: the company name goes into the prompt, and brief.key names the
+  // data/network.json entry (added by /api/network) that receives the results.
+  const networkKey = kind === "network" && brief && typeof brief === "object" && typeof (brief as Record<string, unknown>).key === "string"
+    ? String((brief as Record<string, unknown>).key)
+    : "";
+  if (kind === "network" && (!isShellSafeCompanyName(input) || !networkKey)) {
+    return Response.json({ error: "network needs a searchable company name and a Network job key" }, { status: 400 });
+  }
+  const networkBrief = kind === "network"
+    ? (() => {
+        const b = brief as Record<string, unknown>;
+        const url = typeof b.url === "string" && /^https?:\/\/[^\s`$<>"\\]+$/i.test(b.url) && b.url.length <= 500 ? b.url : "";
+        return { role: typeof b.role === "string" ? b.role : "", url, skill: readNetworkSkill(codeRoot) };
+      })()
+    : null;
+  if (networkBrief && !networkBrief.skill) {
+    return Response.json({ error: "The hiring-managers skill is missing: add .claude/skills/hiring-managers/SKILL.md to the career-ops folder." }, { status: 500 });
+  }
+  // outreach: one message to one contact about one position. The person is looked
+  // up in the saved contacts, so only someone shown on that job's page can be named.
+  let outreach: { n: string; url: string; role: string; channel: "email" | "linkedin"; contact: { name: string; title: string; linkedin: string } } | null = null;
+  if (kind === "outreach") {
+    const b = (brief && typeof brief === "object" ? brief : {}) as Record<string, unknown>;
+    const field = (v: unknown, cap: number) => (typeof v === "string" ? v.trim().slice(0, cap) : "");
+    const n = /^\d{1,12}$/.test(field(b.n, 20)) ? field(b.n, 20) : "";
+    const url = postingHref(field(b.url, 2000)) ?? "";
+    const channel = b.channel === "email" || b.channel === "linkedin" ? b.channel : null;
+    if (!channel || (!n && !url) || input.length > 200) {
+      return Response.json({ error: "outreach needs a job, a contact and a channel" }, { status: 400 });
+    }
+    const wanted = { name: field(b.name, 80), linkedin: field(b.linkedin, 200) };
+    const contact = contactsForJob(readNetwork(userData), { n, url, company: input }).contacts.find((c) => samePerson(c, wanted));
+    if (!contact) return Response.json({ error: "That person is not in this job's contacts any more. Refresh the page." }, { status: 404 });
+    outreach = { n, url, role: field(b.role, 200), channel, contact };
+  }
   if (kind === "fix-portal" && !isShellSafeCompanyName(input)) {
     return new Response(
       JSON.stringify({ error: "That company name has characters I can't safely pass to the portal checker — rename it in portals.yml first." }),
@@ -153,9 +204,9 @@ export async function POST(req: Request) {
 
   // An A–F score is meaningless without a CV to score against — the CLI would
   // hallucinate a fit narrative and still emit a VERDICT. Require cv.md first.
-  if ((kind === "evaluate" || kind === "pdf" || kind === "cover") && !fs.existsSync(path.join(careerOpsRoot(), "cv.md"))) {
+  if ((kind === "evaluate" || kind === "pdf" || kind === "cover" || kind === "outreach") && !fs.existsSync(path.join(careerOpsRoot(), "cv.md"))) {
     return new Response(
-      JSON.stringify({ error: "Add your CV first so I can score this against you — drop it on the home page." }),
+      JSON.stringify({ error: kind === "outreach" ? "Add your CV first so the message can be about you. Drop it on the home page." : "Add your CV first so I can score this against you — drop it on the home page." }),
       { status: 400, headers: { "Content-Type": "application/json" } },
     );
   }
@@ -252,7 +303,9 @@ export async function POST(req: Request) {
     // board that renders its JD from script data looks like an empty shell to the
     // worker and the run ends as "Needs review" on a live posting. null (plain
     // boards, any miss) leaves the worker on its WebFetch path.
-    const prefetch = kind === "evaluate" && !localJd ? await prefetchJd(input, runCoreCli, req.signal) : null;
+    const outreachReport = outreach?.n ? findReportFile(outreach.n) : null;
+    const prefetchUrl = kind === "evaluate" && !localJd ? input : outreach && !outreachReport ? outreach.url : "";
+    const prefetch = prefetchUrl ? await prefetchJd(prefetchUrl, runCoreCli, req.signal) : null;
     // The caller went away while the JD was being read: do not start a worker for nobody.
     if (req.signal.aborted) {
       if (writeToken !== null) releaseTrackerWrite(writeToken);
@@ -260,7 +313,7 @@ export async function POST(req: Request) {
     }
     // A partial JD must not reach a worker that could score and save it as the
     // whole posting, so refuse here instead of trusting the prompt to stop it.
-    if (isTruncatedJd(prefetch?.text)) {
+    if (kind === "evaluate" && isTruncatedJd(prefetch?.text)) {
       if (writeToken !== null) releaseTrackerWrite(writeToken);
       return Response.json({ error: "This posting is longer than the platform can read in full, so it was not scored. Evaluate it from your agent CLI with the job text pasted in (for example /career-ops, then paste the posting). No AI run was started." }, { status: 422 });
     }
@@ -269,6 +322,7 @@ export async function POST(req: Request) {
     if (evaluationInstructions) {
       instructionFile = writeEvaluationInstructions(careerOpsRoot(), evaluationInstructions);
     }
+    const outreachSettings = outreach ? readOutreachSettings(userData) : null;
     const prompt = buildPrompt({
       kind,
       input,
@@ -281,13 +335,21 @@ export async function POST(req: Request) {
       pageFormat,
       // The worker's cwd is the data root; modes, templates and scripts live in the checkout.
       codeRoot,
-      reportFile: pdfPaths?.reportFile ?? (coverRequest?.ok ? coverRequest.reportFile : undefined),
+      reportFile: pdfPaths?.reportFile ?? (coverRequest?.ok ? coverRequest.reportFile : outreachReport ?? undefined),
       coverBrief: coverRequest?.ok ? coverRequest.brief : undefined,
       profile: profileRef(careerOpsRoot()),
       evaluationInstructions: instructionFile?.reference,
       prefetchedJd,
       closedEvidence,
       localJd: localJd?.ok ? { reference: localJd.reference, text: localJd.text } : null,
+      networkBrief,
+      outreachBrief: outreach && outreachSettings && {
+        role: outreach.role,
+        channel: outreach.channel,
+        contact: { name: outreach.contact.name, title: outreach.contact.title },
+        premium: outreachSettings.linkedinPremium,
+        instructions: outreachSettings.prompts[outreach.channel],
+      },
     });
 
     const isClaude = cliId === "claude";
@@ -488,7 +550,7 @@ export async function POST(req: Request) {
       // the stream never idles during the filtered phase. Unknown event types are
       // ignored by the client's switch, so this is safe for older tabs too.
       const sendAgentText = (text: string) => {
-        if (kind === "evaluate") evaluationText += text;
+        if (kind === "evaluate" || kind === "network" || kind === "outreach") evaluationText += text;
         const filter = cvFilter ?? reportFilter;
         const visible = filter ? filter.push(text) : text;
         if (visible) send({ type: "text", text: visible });
@@ -795,6 +857,37 @@ export async function POST(req: Request) {
           const detail = !sawError && stderrErrorSnippet ? ` (${stderrErrorSnippet})` : "";
           send({ type: "error", msg: `This run hit an error before finishing, so it isn't recorded as a confident result — re-run it to verify.${detail}`.slice(0, 200) });
         } else {
+          if (outreach) {
+            const { contact, ...target } = outreach;
+            const message = parseOutreachResult(evaluationText, outreach.channel);
+            let failed = message ? "" : "The AI did not return a readable message, so nothing was saved. Try again.";
+            if (message) {
+              try {
+                saveOutreach(userData, { ...target, company: input, name: contact.name, linkedin: contact.linkedin, ...message, createdAt: new Date().toISOString() });
+              } catch (e) {
+                failed = `data/outreach.json could not be written: ${e instanceof Error ? e.message : String(e)}`;
+              }
+            }
+            if (failed) {
+              send({ type: "error", msg: failed.slice(0, 300) });
+              close();
+              return;
+            }
+          }
+          if (kind === "network") {
+            const result = parseNetworkResult(evaluationText);
+            try {
+              if (!result) {
+                send({ type: "text", text: "\n⚠️ The search did not end with a readable answer, so nothing was saved. Try Search again.\n" });
+              } else {
+                const { contacts: found, emailDomain } = result;
+                const saved = recordRecruiters(userData, networkKey, found, emailDomain);
+                send({ type: "text", text: saved ? `\nSaved ${found.length} contact${found.length === 1 ? "" : "s"} to the Network stage.\n` : "\n⚠️ This job is no longer in the Network stage, so nothing was saved.\n" });
+              }
+            } catch (e) {
+              send({ type: "text", text: `\n⚠️ data/network.json could not be written: ${e instanceof Error ? e.message : String(e)}\n` });
+            }
+          }
           send({ type: "done", tokens: lastTokens, costUsd: lastCostUsd });
         }
         close();

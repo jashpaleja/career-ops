@@ -679,6 +679,7 @@ export const NB_MESSAGES = /** @type {const} */ ({
   "Pinned manually": "Festet manuelt",
   "Pinned to {date} — cleared when you log a follow-up": "Festet til {date} — fjernes når du logger en oppfølging",
   "Pipeline": "Pipeline",
+  "Contacts": "Kontakter",
   "Pipeline progress": "Fremdrift i pipelinen",
   "Pipeline Sankey": "Sankey-diagram for pipeline",
   "Pipeline Sankey flows": "Sankey-strømmer i pipelinen",

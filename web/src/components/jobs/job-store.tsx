@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { scoreTone } from "@/lib/format";
 import { useT } from "@/components/i18n-provider";
 import { resolveCliId } from "@/lib/saved-cli";
@@ -85,6 +86,7 @@ function parseVerdict(text: string): JobResult {
 
 export function JobsProvider({ children }: { children: React.ReactNode }) {
   const t = useT();
+  const router = useRouter();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [ready, setReady] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -249,6 +251,9 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
                 ...j,
                 steps: [...j.steps, { kind: "status", label: t("This run's log could not be saved, so the assistant can't read it later."), ts: Date.now() }],
               })));
+              // New contacts and messages show in several views (Network tab, report, saved job). This
+              // provider outlives page changes, so whichever one is open now re-reads them.
+              if (status === "done" && (opts.kind === "network" || opts.kind === "outreach")) router.refresh();
               // Tell server-snapshot surfaces (Today, pipeline) to refetch — the
               // worker just wrote a real tracker row / report they don't yet see.
               if (status === "done" && typeof window !== "undefined" && (opts.kind === "evaluate" || opts.kind === "pdf")) {
@@ -311,7 +316,7 @@ export function JobsProvider({ children }: { children: React.ReactNode }) {
 
       return id;
     },
-    [patch, t],
+    [patch, router, t],
   );
 
   const removeJob = useCallback((id: string) => {

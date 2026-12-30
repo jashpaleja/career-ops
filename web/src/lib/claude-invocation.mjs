@@ -174,7 +174,10 @@ export function claudeCliArgs({ kind, prompt, codeRoot }) {
     // it is locked too. A writing kind keeps its MCP servers.
     ...(capabilitiesFor(kind).writes ? [] : ["--strict-mcp-config"]),
     "--allowedTools", scope.allowed,
-    "--disallowedTools", scope.disallowed,
+    // The network prompt already is the project's hiring-managers skill. Calling it
+    // again by name could load a same-named skill from ~/.claude/skills instead.
+    // outreach follows the project's own modes, not a personal outreach skill.
+    "--disallowedTools", kind === "network" || kind === "outreach" ? `${scope.disallowed},Skill` : scope.disallowed,
     ...addDirArgs(codeRoot),
   ];
 }

@@ -2,6 +2,12 @@ import Link from "next/link";
 import { companySlug } from "@/lib/company-slug.mjs";
 import { ArrowLeft, FileText, ExternalLink, ChevronDown } from "lucide-react";
 import type { Application } from "@/lib/career-ops";
+import { loadStudioReference } from "@/lib/cv-studio/server";
+import { NetworkButton } from "@/components/pipeline/network-button";
+import { RecruitersCard } from "@/components/pipeline/network-panel";
+import { contactsCard } from "@/lib/network-store";
+import { readYourEmail } from "@/lib/your-email";
+import { careerOpsRoot } from "@/lib/career-ops";
 import { Badge } from "@/components/ui/badge";
 import { legitimacyTone, parseReport } from "@/lib/format";
 import {
@@ -58,6 +64,32 @@ function applyLineDisplay(t: T, line: string): string {
 // The score + 4.0 apply line + legitimacy live in one Peak-End callout (#4203).
 // Block B (CV Match) stays open; everything else, including Role Summary and
 // STAR+R, is collapsed (#4205). Machine artifacts stay in the Technical tier.
+
+const isJdSection = (heading: string) => /^job description\b/i.test(cleanHeading(heading));
+
+/** The posting text for the Job Description section: the report's verbatim archive or a
+ *  jds/ capture (same lookup as CV Studio), else whatever the report's own
+ *  "Job Description" section holds (e.g. a not-archived extraction). */
+async function rawJdText(id: string, reportJdSection: string | undefined): Promise<string | null> {
+  const ref = await loadStudioReference(id);
+  if (!("error" in ref) && ref.jd.kind === "text") return ref.jd.text;
+  return reportJdSection?.trim() || null;
+}
+
+function RawJd({ text, t }: { text: string | null; t: T }) {
+  return (
+    <details className="group mt-3 overflow-hidden rounded-xl border border-border bg-surface/30">
+      <summary className="flex min-h-[44px] cursor-pointer list-none items-center gap-2 px-4 py-3 transition-colors hover:bg-surface-hover">
+        <span className="text-sm font-medium">{t("Job Description")}</span>
+        <span className="hidden truncate text-xs text-faint sm:inline print:hidden">{text ? text.slice(0, 120) : t("No job description saved for this report")}</span>
+        <ChevronDown className="ml-auto size-4 shrink-0 text-faint transition-transform group-open:rotate-180 print:hidden" />
+      </summary>
+      <div className="whitespace-pre-wrap border-t border-border px-4 py-3 text-sm leading-relaxed text-muted">
+        {text ?? t("No job description is archived in this report or in jds/.")}
+      </div>
+    </details>
+  );
+}
 
 function isMachine(heading: string): boolean {
   return /machine summary|submitted|submit[-\s]?log/i.test(heading);
@@ -128,6 +160,10 @@ export async function ReportView({
     </Link>
   );
 
+  const rawJd = report
+    ? await rawJdText(id, splitSections(meta?.body ?? report).sections.find((s) => isJdSection(s.heading))?.content)
+    : null;
+
   return (
     <PageFrame className="max-w-3xl xl:max-w-5xl 2xl:max-w-[1600px]">
       <BackLink
@@ -144,6 +180,11 @@ export async function ReportView({
           <h1 className="font-display text-3xl tracking-tight text-landing">
             {company?.label ?? meta?.title ?? t("Report #{id}", { id })}
           </h1>
+          {app?.company && app.company !== "?" && (
+            <div className="ml-auto print:hidden">
+              <NetworkButton company={app.company} role={app.role} url={applyUrl ?? ""} n={id} href={`/pipeline/${encodeURIComponent(id)}`} />
+            </div>
+          )}
         </div>
         {app?.role && <p className="mt-1 text-muted">{app.role}</p>}
         {meta?.fields.find((field) => field.label === "Evaluation scope") && (
@@ -176,7 +217,8 @@ export async function ReportView({
             const verdictSection = sections.find((s) => isVerdictHeading(s.heading));
             const rest = sections.filter((s) => s !== verdictSection);
             const machine = rest.filter((s) => isMachine(s.heading));
-            const mainSections = rest.filter((s) => !isMachine(s.heading));
+            // The JD moves up into its own section, above Score and recommendation.
+            const mainSections = rest.filter((s) => !isMachine(s.heading) && !isJdSection(s.heading));
             const cvMatch = mainSections.find(isLeadSection);
             const reason = verdictReason({
               report,
@@ -204,6 +246,15 @@ export async function ReportView({
                 </div>
                 {reason && <p className="mt-4 text-[15px] font-medium leading-relaxed text-foreground">{reason}</p>}
               </div>
+            );
+            // Uses the page's empty right side on wide screens; stacks below the report otherwise.
+            const recruiters = (
+              <RecruitersCard
+                {...contactsCard(careerOpsRoot(), { n: id, url: applyUrl ?? "", company: app?.company && app.company !== "?" ? app.company : "", role: app?.role ?? "" })}
+                yourEmail={readYourEmail(careerOpsRoot())}
+                tone={verdictClass}
+                className="mt-6 shrink-0 xl:sticky xl:top-6 xl:mt-0 xl:w-96 2xl:w-[28rem] print:hidden"
+              />
             );
             const actions = (
               <div className="mt-4 flex flex-wrap items-center gap-2.5 print:hidden">
@@ -241,7 +292,8 @@ export async function ReportView({
             );
             if (sections.length === 0) {
               return (
-                <div className="mt-8 max-w-4xl">
+                <div className="mt-8 xl:flex xl:items-start xl:gap-6">
+                <div className="min-w-0 max-w-4xl flex-1">
                   {callout}
                   {actions}
                   {app && canDelete && (
@@ -249,15 +301,19 @@ export async function ReportView({
                       <DeleteFromTracker n={id} />
                     </div>
                   )}
-                  <ScoreLevers report={report} />
+                  <RawJd text={rawJd} t={t} />
+                <ScoreLevers report={report} />
                   <article className="report-prose mt-6">
                     <ReportMarkdown>{meta?.body ?? report}</ReportMarkdown>
                   </article>
                 </div>
+                {recruiters}
+                </div>
               );
             }
             return (
-              <div className="mt-8 max-w-4xl">
+              <div className="mt-8 xl:flex xl:items-start xl:gap-6">
+                <div className="min-w-0 max-w-4xl flex-1">
                 {callout}
                 {actions}
                 {app && canDelete && (
@@ -265,6 +321,7 @@ export async function ReportView({
                     <DeleteFromTracker n={id} />
                   </div>
                 )}
+                <RawJd text={rawJd} t={t} />
                 <ScoreLevers report={report} />
 
                 {mainSections.map((s, i) => {
@@ -317,6 +374,8 @@ export async function ReportView({
                     ))}
                   </div>
                 )}
+              </div>
+              {recruiters}
               </div>
             );
           })()}

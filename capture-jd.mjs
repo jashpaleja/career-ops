@@ -56,6 +56,7 @@ import path from 'node:path';
 import { getCareerOpsRoot, resolvePipelinePath } from './path-resolver.mjs';
 import { withPipelineLock } from './pipeline-lock.mjs';
 import { entryLocalRef, entryPostingRef, pipelineEntries, pipelineSection, unescapeMarkdownField } from './lib/pipeline-md.mjs';
+import { applyInboxSkip } from './lib/inbox-skip.mjs';
 import { captureIdentity, captureSlug, findCaptureForUrl, isSupportedCaptureExtension, validateCaptureUrl } from './jd-capture.mjs';
 import { isMainModule } from './lib/is-main-module.mjs';
 import { canonicalSavePath } from './lib/lock-path.mjs';
@@ -501,12 +502,14 @@ async function capturePasted(input) {
     }
     if (rowName) {
       writeArchive();
-      return { appended: false, duplicate: true };
+      const restored = input.restoreSkipped === true
+        && uncheckRow(pipelinePath, pipelineText, `${JD_REF_PREFIX}${rowName}`);
+      return { appended: false, duplicate: true, restored };
     }
     const reference = `${JD_REF_PREFIX}${name}`;
     return appendPendingRowUnlocked(pipelinePath, pastedRow(reference, company, role), reference, writeArchive);
   });
-  if (outcome.appended) files.unshift(pipelinePath);
+  if (outcome.appended || outcome.restored) files.unshift(pipelinePath);
   // A row that cites an archive Evaluate saved earlier is committed with it, so
   // the committed row never points at an untracked file. commitCapture leaves
   // the archive out of the commit when it is already tracked and unchanged.
@@ -525,6 +528,7 @@ async function capturePasted(input) {
     pipeline: pipelinePath,
     appended: outcome.appended,
     duplicate: outcome.duplicate,
+    ...(outcome.restored ? { restored: true } : {}),
     committed: false,
     pushed: false,
   };
@@ -627,6 +631,27 @@ function entryHoldsPosting(entry, url) {
 /** Is this URL already a row (Pending or Processed) in the pipeline text? */
 export function urlAlreadyPresent(text, url) {
   return pipelineEntries(text, { failed: true }).some((entry) => entryHoldsPosting(entry, url));
+}
+
+/** Undo a Skip on one exact row target. Caller must hold the pipeline lock. */
+function uncheckRow(pipelinePath, text, target) {
+  const undone = applyInboxSkip(text, target, false);
+  if (!undone.ok || undone.changed === 0) return false;
+  atomicWrite(pipelinePath, undone.text);
+  return true;
+}
+
+/**
+ * Put a skipped posting back in the inbox: its Pending row goes from `[x]` to
+ * `[ ]`, everything else on it unchanged. Only when every row of the posting is
+ * a plain `- [x] {url}`: an open row needs nothing, and a numbered, failed or
+ * struck-through one was evaluated or expired, not skipped. Returns the URL as
+ * the row spells it, or null. Caller must hold the pipeline lock.
+ */
+function restoreSkippedRow(pipelinePath, text, url) {
+  const rows = pipelineEntries(text, { failed: true }).filter((entry) => entryHoldsPosting(entry, url));
+  if (!rows.every((entry) => entry.checked && !entry.expired && /^https?:/i.test(entry.cells[0]))) return null;
+  return rows.map((entry) => entry.cells[0]).find((cell) => uncheckRow(pipelinePath, text, cell)) ?? null;
 }
 
 /**
@@ -783,6 +808,8 @@ export function commitCapture({ dataRoot, files, message, push = false }) {
  *                                           and cited as `local:jds/{file}` (see capturePasted).
  * @param {boolean} [input.pipeline=true]    With source 'pasted', false archives the JD
  *                                           under jds/ without adding an inbox row.
+ * @param {boolean} [input.restoreSkipped=false]  A posting whose Pending row was skipped (`[x]`)
+ *                                           goes back to `[ ]`; the result says `restored: true`.
  * @returns {Promise<object>}
  */
 export async function captureJd(input = {}) {
@@ -823,6 +850,7 @@ export async function captureJd(input = {}) {
   let capturePath = null;
 
   const row = `- [ ] ${url} | ${company} | ${role}${text.trim() ? '' : ' | note: url only'}`;
+  let restoredUrl = null;
   const appended = await withPipelineLock(pipelinePath, () => {
     const outcome = appendPendingRowUnlocked(pipelinePath, row, url, () => {
       if (!text.trim()) return;
@@ -831,7 +859,11 @@ export async function captureJd(input = {}) {
       atomicWrite(capturePath, captureBody({ url, company, role, date, text }), { followSymlinks: false });
       files.push(capturePath);
     });
-    if (outcome.appended) files.unshift(pipelinePath);
+    // Before the archive step below: a row put back is open again, so pasted text is saved for it too.
+    if (outcome.duplicate && input.restoreSkipped === true) {
+      restoredUrl = restoreSkippedRow(pipelinePath, readFileSync(pipelinePath, 'utf-8'), url);
+    }
+    if (outcome.appended || restoredUrl) files.unshift(pipelinePath);
     if (outcome.duplicate && text.trim()) {
       const saved = archiveForQueuedRow({ pipelinePath, jdsDir, url, company, role, date, text });
       capturePath = saved.capture;
@@ -842,7 +874,7 @@ export async function captureJd(input = {}) {
 
   const result = {
     ok: true,
-    url,
+    url: restoredUrl ?? url,
     company,
     role,
     date,
@@ -852,6 +884,7 @@ export async function captureJd(input = {}) {
     pipeline: pipelinePath,
     appended: appended.appended,
     duplicate: appended.duplicate,
+    ...(restoredUrl ? { restored: true } : {}),
     committed: false,
     pushed: false,
   };

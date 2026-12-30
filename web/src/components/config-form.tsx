@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   Terminal,
@@ -10,11 +10,13 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { CadenceSettings } from "@/components/followups/cadence-settings";
+import { LinkedInPremiumSetting } from "@/components/outreach-settings";
 import { PageFormatSettings } from "@/components/page-format-settings";
 import { TemplatesSection } from "@/components/templates/templates-section";
 import { isCliEntry, persistCliId, readSavedCliId } from "@/lib/saved-cli";
 import { keepIfInstalled, pickDefaultInstalled } from "@/lib/cli-pick.mjs";
 import { CONFIG_KEY as STORAGE_KEY, writeConfig } from "@/lib/config-events.mjs";
+import { EMAIL } from "@/lib/network-recruiters.mjs";
 import { useT } from "@/components/i18n-provider";
 import { rich } from "@/lib/i18n/rich";
 
@@ -37,7 +39,7 @@ const PROVIDERS = [
 ] as const;
 
 
-export function ConfigForm() {
+export function ConfigForm({ savedEmail, linkedinPremium }: { savedEmail: string | null; linkedinPremium: boolean }) {
   const t = useT();
   const [mode, setMode] = useState<Mode>("cli");
   const [clis, setClis] = useState<Cli[] | "loading" | "error">("loading");
@@ -45,6 +47,9 @@ export function ConfigForm() {
   const [provider, setProvider] = useState("anthropic");
   const [apiKey, setApiKey] = useState("");
   const [logos, setLogos] = useState(true);
+  const [email, setEmail] = useState(savedEmail ?? "");
+  const [emailError, setEmailError] = useState("");
+  const emailInput = useRef<HTMLInputElement>(null);
   const [saved, setSaved] = useState(false);
 
   // Load saved prefs
@@ -59,11 +64,13 @@ export function ConfigForm() {
         if (v.cliId) setCliId(v.cliId);
         if (v.provider) setProvider(v.provider);
         if (typeof v.logos === "boolean") setLogos(v.logos);
+        // An earlier version kept it only in this browser: offer it until it is saved to the file.
+        if (savedEmail === null && typeof v.email === "string") setEmail(v.email);
       }
     } catch {
       /* ignore */
     }
-  }, []);
+  }, [savedEmail]);
 
   // Detect installed CLIs
   useEffect(() => {
@@ -97,13 +104,33 @@ export function ConfigForm() {
     if (Array.isArray(clis) && cliId && !readSavedCliId()) persistCliId(cliId);
   }, [clis, cliId]);
 
-  function save() {
+  async function save(): Promise<boolean> {
+    const address = email.trim();
+    let error = address && !EMAIL.test(address) ? t("Not saved: enter a full email address, like you@gmail.com.") : "";
+    if (!error) {
+      try {
+        const res = await fetch("/api/your-email", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: address }),
+        });
+        if (!res.ok) error = t("Not saved: {reason}", { reason: ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `HTTP ${res.status}` });
+      } catch {
+        error = t("Not saved: the career-ops server did not answer.");
+      }
+    }
+    setEmailError(error);
+    if (error) {
+      emailInput.current?.focus(); // "Save config" is far below the field
+      return false;
+    }
     // The API key is deliberately NOT persisted: nothing reads it yet (the
     // key/manual panel is unwired) and a secret must never sit in clear-text
     // localStorage. Keys belong in the user's own CLI/provider config.
     writeConfig(localStorage, window, { mode, cliId, provider, logos });
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
+    return true;
   }
 
   return (
@@ -273,6 +300,45 @@ export function ConfigForm() {
           </div>
         )}
       </div>
+
+      <label htmlFor="config-email" className="mt-8 mb-1 block text-xs font-semibold uppercase tracking-[0.18em] text-muted">
+        {t("Your Email")}
+      </label>
+      <p id="config-email-hint" className="mb-2 text-xs text-faint">
+        {t("The Google account the Gmail buttons on contacts write from. Leave it blank to use your browser's default account. Saved in data/your-email.json on this computer.")}
+      </p>
+      {/* Saves the whole form, not only the email, so the reload loses none of it. */}
+      <form
+        noValidate
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (await save()) window.location.reload();
+        }}
+        className="flex items-center gap-2"
+      >
+        <input
+          ref={emailInput}
+          id="config-email"
+          type="email"
+          value={email}
+          onChange={(e) => { setEmail(e.target.value); setEmailError(""); }}
+          placeholder="you@gmail.com"
+          autoComplete="email"
+          aria-invalid={Boolean(emailError)}
+          aria-describedby={emailError ? "config-email-error config-email-hint" : "config-email-hint"}
+          className="min-w-0 flex-1 rounded-xl border border-border bg-surface/60 px-4 py-2.5 text-sm outline-none transition-colors placeholder:text-faint focus:border-brand/50 aria-invalid:border-red-500"
+        />
+        <button type="submit" className="shrink-0 rounded-full bg-brand px-5 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-200 max-sm:min-h-[44px]">
+          {t("Save")}
+        </button>
+      </form>
+      {emailError && (
+        <p id="config-email-error" role="alert" className="mt-2 text-xs text-red-700 dark:text-red-400">
+          {emailError}
+        </p>
+      )}
+
+      <LinkedInPremiumSetting saved={linkedinPremium} />
 
       {/* Appearance / privacy */}
       <label className="mt-8 mb-2 block text-xs font-semibold uppercase tracking-[0.18em] text-muted">

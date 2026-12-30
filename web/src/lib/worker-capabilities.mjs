@@ -68,7 +68,7 @@ export const CAPS = Object.freeze({
  * Lives here rather than in claude-invocation.mjs because it is a fact about the
  * run route's workers, not about Claude. Re-exported there for existing importers.
  */
-export const KNOWN_KINDS = Object.freeze(["pdf", "research", "evaluate", "fix-portal", "cover"]);
+export const KNOWN_KINDS = Object.freeze(["pdf", "research", "evaluate", "fix-portal", "cover", "network", "outreach"]);
 
 /**
  * What each run-route kind needs. Derived from what its prompt actually does
@@ -83,10 +83,16 @@ export const KNOWN_KINDS = Object.freeze(["pdf", "research", "evaluate", "fix-po
  * - fix-portal rewrites one portals.yml entry after finding a working ATS URL.
  * - cover     runs cover.md's web research and re-reads the posting url, then
  *             returns the draft letter in its reply. It writes nothing.
+ * - network   runs the project's hiring-managers skill: searches the web for the
+ *             likely hiring managers and recruiters at one company and replies
+ *             with a JSON array the backend stores. It may read public pages it
+ *             finds (and the posting), and writes nothing.
+ * - outreach  drafts one message to a contact from local files (and posting text
+ *             the platform already read) and returns it. No write, no fetch.
  *
- * No kind here is search-only: every web-using kind is pointed at a url (the
- * posting, the board). CAPS.webSearchOnly belongs to AI search, which is a route
- * of its own and declares its record inline.
+ * network is the one search-only kind; every other web-using kind is pointed at
+ * a url (the posting, the board). AI search shares CAPS.webSearchOnly but is a
+ * route of its own and declares its record inline.
  */
 const KIND_CAPABILITIES = Object.freeze({
   pdf: CAPS.localReadOnly,
@@ -94,6 +100,8 @@ const KIND_CAPABILITIES = Object.freeze({
   evaluate: CAPS.networkReadOnly,
   "fix-portal": CAPS.workspaceWrite,
   cover: CAPS.networkReadOnly,
+  network: CAPS.webSearchOnly,
+  outreach: CAPS.localReadOnly,
 });
 
 /**

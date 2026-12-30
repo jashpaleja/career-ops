@@ -56,7 +56,7 @@ test("an unknown status has its own tab and is not counted as evaluated", () => 
   assert.equal(rowOnPipelineTab("", "OTHER"), false);
   assert.equal(rowOnPipelineTab("", "DISCARDED"), true);
   const rows = ["Evaluated", "Applied", "Paused", ""];
-  const stages = PIPELINE_TABS.filter((tab) => tab !== "INBOX" && tab !== "ALL" && tab !== "OTHER");
+  const stages = PIPELINE_TABS.filter((tab) => tab !== "INBOX" && tab !== "ALL" && tab !== "NETWORK" && tab !== "OTHER");
   const counted = stages.reduce((n, tab) => n + rows.filter((status) => rowOnPipelineTab(status, tab)).length, 0)
     + rows.filter((status) => rowOnPipelineTab(status, "OTHER")).length;
   assert.equal(counted, rows.length);

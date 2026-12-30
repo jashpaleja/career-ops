@@ -10,6 +10,8 @@
 * text=auto eol=lf
 
 # Source and config
+# cmd.exe can miss goto labels in LF files
+*.cmd   text eol=crlf
 *.mjs   text eol=lf
 *.js    text eol=lf
 *.ts    text eol=lf

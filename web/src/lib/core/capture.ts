@@ -2,7 +2,8 @@ import { coreProfileEnv } from "@/lib/core/profile-path.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { careerOpsRoot, rootScript } from "@/lib/career-ops";
+import { careerOpsRoot, readApplications, rootScript } from "@/lib/career-ops";
+import { reconcileInbox } from "@/lib/inbox-pending.mjs";
 import { resolveCodeRoot } from "@/lib/core/code-root.mjs";
 import { captureWriterResult } from "./capture-request.mjs";
 
@@ -23,7 +24,7 @@ export type CaptureInput =
   | { url: string; text?: string; company?: string; role?: string }
   | { source: "pasted"; text: string; pipeline: boolean; company?: string; role?: string };
 export type CaptureResult =
-  | { ok: true; appended: boolean; duplicate: boolean; hasText: boolean; company?: string; role?: string; reference?: string; archived?: boolean }
+  | { ok: true; appended: boolean; duplicate: boolean; restored?: boolean; url?: string; hasText: boolean; company?: string; role?: string; reference?: string; archived?: boolean }
   | { ok: false; error: string; invalid?: boolean };
 
 export function capturePosting(input: CaptureInput): Promise<CaptureResult> {
@@ -33,6 +34,10 @@ export function capturePosting(input: CaptureInput): Promise<CaptureResult> {
     return Promise.resolve({ ok: false, error: "This checkout has no capture writer (capture-jd.mjs). Update career-ops to add postings without evaluating them." });
   }
 
+  // Adding a skipped posting again brings it back. One already in the tracker
+  // was evaluated, not skipped, and the inbox would not list it anyway.
+  const restoreSkipped = "source" in input || !reconcileInbox([{ url: input.url, done: false }], readApplications())[0].done;
+
   const captureUrl = pathToFileURL(rootScript("capture-jd")).href;
   const code = `
 import { captureJd } from ${JSON.stringify(captureUrl)};
@@ -41,10 +46,10 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => { input += d; });
 process.stdin.on("end", async () => {
   try {
-    const { url, text, company, role, source, pipeline } = JSON.parse(input);
+    const { url, text, company, role, source, pipeline, restoreSkipped } = JSON.parse(input);
     const result = source === "pasted"
-      ? await captureJd({ source, text, company, role, pipeline: pipeline !== false })
-      : await captureJd({ url, text, company, role });
+      ? await captureJd({ source, text, company, role, pipeline: pipeline !== false, restoreSkipped })
+      : await captureJd({ url, text, company, role, restoreSkipped });
     // captureJd() answers ok:false only for input it refused (bad URL, unsafe name).
     process.stdout.write(JSON.stringify(result.ok ? result : { ...result, invalid: true }));
   } catch (e) {
@@ -81,7 +86,7 @@ process.stdin.on("end", async () => {
     const payload = "source" in input
       ? { source: input.source, text: input.text, pipeline: input.pipeline, company: input.company, role: input.role }
       : { url: input.url, text: input.text, company: input.company, role: input.role };
-    child.stdin.write(JSON.stringify(payload));
+    child.stdin.write(JSON.stringify({ ...payload, restoreSkipped }));
     child.stdin.end();
   });
 }

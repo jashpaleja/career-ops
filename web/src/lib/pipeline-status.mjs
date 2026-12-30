@@ -1,8 +1,10 @@
 /** Stable across status changes, sorting and filtering; not just a row position.
- * @param {{n: string, company: string, role: string, date: string, report: string}} row
+ * @param {{n: string, company: string, role: string, date: string, report: string, savedHref?: string}} row
  */
 export function applicationKey(row) {
-  return JSON.stringify([row.n, row.company, row.role, row.date, row.report]);
+  // A saved inbox job has no tracker number; its detail URL (one per posting) keeps it unique.
+  const base = [row.n, row.company, row.role, row.date, row.report];
+  return JSON.stringify(row.savedHref ? [...base, row.savedHref] : base);
 }
 
 /** Replay only a confirmed save while the refreshed server snapshot is pending.
